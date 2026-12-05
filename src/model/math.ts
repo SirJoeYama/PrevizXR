@@ -76,3 +76,28 @@ export function round3(v: Vec3): Vec3 {
 export function round4(q: Quat): Quat {
   return [r5(q[0]), r5(q[1]), r5(q[2]), r5(q[3])];
 }
+
+/** Rotates vector v by quaternion q. */
+export function rotateVec(q: Quat, v: Vec3): Vec3 {
+  const [x, y, z, w] = q;
+  // t = 2 * cross(q.xyz, v); v' = v + w * t + cross(q.xyz, t)
+  const tx = 2 * (y * v[2] - z * v[1]);
+  const ty = 2 * (z * v[0] - x * v[2]);
+  const tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+
+/**
+ * Rotation of a camera (looking down its local -Z, +Y up) at `from` that looks at `to`, with no roll.
+ * Returns the identity when the points coincide.
+ */
+export function lookRotation(from: Vec3, to: Vec3): Quat {
+  const dx = to[0] - from[0];
+  const dy = to[1] - from[1];
+  const dz = to[2] - from[2];
+  const horiz = Math.hypot(dx, dz);
+  if (horiz < 1e-9 && Math.abs(dy) < 1e-9) return [0, 0, 0, 1];
+  const yaw = horiz < 1e-9 ? 0 : Math.atan2(-dx, -dz);
+  const pitch = Math.atan2(dy, horiz);
+  return multiplyQuat(quatFromYaw(yaw), [Math.sin(pitch / 2), 0, 0, Math.cos(pitch / 2)]);
+}

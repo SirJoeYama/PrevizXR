@@ -13,6 +13,8 @@ import type { Editor } from '../../model/Editor';
 import { ASPECT_IDS, FOCAL_PRESETS, FPS_OPTIONS, SENSORS, clampFocal, horizontalFovDeg, verticalFovDeg, type SensorId } from '../../camera/lens';
 import { hasEditedHandles, smoothPath } from '../../model/pathEdit';
 import { ACTOR_CLIPS, CAMERA_ID, clearWaypoints, clipSpeed, editPath, isBasicClip, pathOf, type CameraKey, type SceneObject } from '../../model/scene';
+import { summarize, type PromptRunner } from '../../prompt/PromptRunner';
+import { SpeechInput, speechSupported } from '../../prompt/speech';
 import { CanvasPanel, PANEL_COLORS } from './CanvasPanel';
 
 export interface VRMenuHost {
@@ -41,9 +43,17 @@ export interface VRMenuHost {
 
 const SAVE_STATUS = { saved: 'All changes saved', saving: 'Saving…', unsaved: 'Unsaved changes', error: 'Could not save' } as const;
 
-type Tab = Category | 'library' | 'images' | 'scene' | 'camera' | 'path' | 'takes' | 'settings' | 'clips';
+type Tab = Category | 'library' | 'images' | 'scene' | 'camera' | 'path' | 'takes' | 'settings' | 'clips' | 'prompt';
 /** Tabs that are not object categories under Add ('clips' is the selected actor's clip browser). */
-const MAIN_TABS: Tab[] = ['scene', 'camera', 'path', 'takes', 'settings', 'clips'];
+const MAIN_TABS: Tab[] = ['scene', 'camera', 'path', 'takes', 'settings', 'clips', 'prompt'];
+
+/** One-tap prompts on the VR Prompt tab (no keyboard in VR): [label, command]. Commands without a name act on the selection. */
+const QUICK_PROMPTS: Array<{ label: string; items: Array<[string, string]> }> = [
+  { label: 'Sets', items: [['Street', 'build a street scene'], ['Living room', 'build a living room'], ['Office', 'build an office'], ['Park', 'build a park']] },
+  { label: 'Shots', items: [['Wide', 'wide shot'], ['Medium', 'medium shot'], ['Close-up', 'close-up'], ['Low angle', 'low angle full shot']] },
+  { label: 'Moves', items: [['Push in', 'push in on it'], ['Pull out', 'pull out'], ['Orbit 90°', 'orbit around it'], ['Crane up', 'crane up'], ['Pan left', 'pan left'], ['Pan right', 'pan right'], ['Follow', 'follow it'], ['Dolly zoom', 'dolly zoom on it']] },
+  { label: 'Selected', items: [['Walk left', 'it walks left'], ['Walk right', 'it walks right'], ['To camera', 'it walks toward the camera'], ['Circle', 'it walks in a circle'], ['Sit', 'it sits'], ['Idle', 'it stands still']] },
+];
 
 const W = 768;
 const H = 1280;
@@ -91,6 +101,13 @@ export class VRMenu extends CanvasPanel {
   private clipsPage = 0;
   /** Tab to return to from the clip browser. */
   private beforeClips: Tab = 'scene';
+  /** Prompts (set by Studio): voice and one-tap commands on the Prompt tab. */
+  prompts: PromptRunner | null = null;
+  private speech: SpeechInput | null = null;
+  private listening = false;
+  private heard = '';
+  private promptMessage = '';
+  private promptError = false;
 
   constructor(
     private readonly editor: Editor,
@@ -151,6 +168,7 @@ export class VRMenu extends CanvasPanel {
       { id: 'camera', label: 'Camera' },
       { id: 'path', label: 'Cam path' },
       { id: 'takes', label: 'Takes' },
+      { id: 'prompt', label: 'Prompt' },
       { id: 'settings', label: 'Settings' },
     ];
     const pw = (W - PAD * 2 - 8 * (primary.length - 1)) / primary.length;
@@ -184,6 +202,8 @@ export class VRMenu extends CanvasPanel {
       this.drawTakes(gridTop);
     } else if (this.tab === 'settings') {
       this.drawSettings(gridTop);
+    } else if (this.tab === 'prompt') {
+      this.drawPrompt(gridTop);
     } else {
       if (this.tab === 'library') gridTop = this.drawLibraryPresets(gridTop);
       this.drawGrid(this.tiles(), gridTop, 836 - gridTop);
@@ -420,22 +440,88 @@ export class VRMenu extends CanvasPanel {
     }
   }
 
-  /** Simple word wrap for help text (up to 3 lines). */
-  private wrapText(text: string, x: number, y: number, maxWidth: number, size: number): void {
+  /** Voice commands and one-tap prompts. */
+  private drawPrompt(top: number): void {
+    const inner = W - PAD * 2;
+    const voice = speechSupported();
+    this.button('prompt-mic', this.listening ? '■  Listening… tap to stop' : voice ? '🎤  Tap and say a command' : 'Voice input not available here', PAD, top, inner, 84, () => this.toggleSpeech(), {
+      active: this.listening,
+      disabled: !voice || !this.prompts,
+      size: 28,
+    });
+    let y = top + 112;
+    if (this.heard) {
+      y = this.wrapText(`“${this.heard}”`, PAD, y, inner, 22, { color: PANEL_COLORS.text, maxLines: 2 }) + 8;
+    }
+    const message = this.promptMessage || (voice ? 'Say things like “build a street scene”, “Maya walks to the bench”, “slow push in on Maya”.' : 'Use the buttons below; type longer prompts on the desktop Prompt tab.');
+    y = this.wrapText(message, PAD, y, inner, 20, { color: this.promptError ? PANEL_COLORS.danger : PANEL_COLORS.muted, maxLines: 3 }) + 14;
+
+    const cols = 4;
+    const bw = (inner - 8 * (cols - 1)) / cols;
+    for (const group of QUICK_PROMPTS) {
+      this.text(group.label, PAD, y + 12, { size: 18, color: PANEL_COLORS.muted });
+      y += 28;
+      group.items.forEach(([label, command], i) => {
+        const x = PAD + (i % cols) * (bw + 8);
+        const by = y + Math.floor(i / cols) * 52;
+        this.button(`qp-${group.label}-${i}`, label, x, by, bw, 44, () => this.runPrompt(command), { size: 20, disabled: !this.prompts });
+      });
+      y += Math.ceil(group.items.length / cols) * 52 + 4;
+    }
+  }
+
+  private toggleSpeech(): void {
+    if (!this.prompts) return;
+    this.speech ??= new SpeechInput({
+      onText: (text, final) => {
+        this.heard = text;
+        if (final && text) this.runPrompt(text);
+        this.invalidate();
+      },
+      onState: (state, message) => {
+        this.listening = state === 'listening';
+        if (message) {
+          this.promptMessage = message;
+          this.promptError = true;
+        }
+        this.invalidate();
+      },
+    });
+    this.speech.toggle();
+  }
+
+  private runPrompt(text: string): void {
+    if (!this.prompts) return;
+    const outcome = this.prompts.runCommands(text);
+    this.promptMessage = summarize(outcome);
+    this.promptError = !!outcome.error || outcome.warnings.length > 0 || outcome.unparsed.length > 0;
+    this.invalidate();
+  }
+
+  /** Simple word wrap for help text; returns the y below the last line. Text past `maxLines` ends in "…". */
+  private wrapText(text: string, x: number, y: number, maxWidth: number, size: number, opts: { color?: string; maxLines?: number } = {}): number {
     const c = this.ctx;
+    const color = opts.color ?? PANEL_COLORS.muted;
+    const maxLines = opts.maxLines ?? Infinity;
     c.font = `500 ${size}px system-ui, sans-serif`;
     const words = text.split(' ');
     let line = '';
     let ly = y;
+    let lines = 0;
     for (const w of words) {
       const next = line ? `${line} ${w}` : w;
       if (c.measureText(next).width > maxWidth && line) {
-        this.text(line, x, ly, { size, color: PANEL_COLORS.muted });
+        if (++lines >= maxLines) {
+          this.text(`${line}…`, x, ly, { size, color, maxWidth });
+          return ly + size * 1.3;
+        }
+        this.text(line, x, ly, { size, color });
         line = w;
         ly += size * 1.3;
       } else line = next;
     }
-    if (line) this.text(line, x, ly, { size, color: PANEL_COLORS.muted });
+    if (line) this.text(line, x, ly, { size, color, maxWidth });
+    return ly + size * 1.3;
   }
 
   private drawTakes(top: number): void {
