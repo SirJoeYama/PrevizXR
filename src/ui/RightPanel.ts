@@ -4,15 +4,17 @@ import { CameraPanel } from './CameraPanel';
 import { el } from './dom';
 import { InspectorPanel } from './InspectorPanel';
 import { Outliner } from './Outliner';
+import { PromptPanel } from './PromptPanel';
 import { CameraPathPanel, TakesPanel } from './TakesPanel';
 
-type TabId = 'object' | 'camera' | 'takes';
+type TabId = 'object' | 'camera' | 'takes' | 'prompt';
 
-/** Properties panel: Object (outliner + inspector), Camera (framing, lens, path) and Takes. */
+/** Properties panel: Object (outliner + inspector), Camera (framing, lens, path), Takes and Prompt. */
 export class RightPanel {
   readonly root: HTMLElement;
   private readonly tabButtons = new Map<TabId, HTMLButtonElement>();
   private readonly panels = new Map<TabId, HTMLElement>();
+  private current: TabId = 'object';
 
   constructor(studio: Studio, openRender: (takeId?: string) => void) {
     const { editor } = studio;
@@ -20,6 +22,7 @@ export class RightPanel {
       ['object', 'Object'],
       ['camera', 'Camera'],
       ['takes', 'Takes'],
+      ['prompt', 'Prompt'],
     ];
     const tablist = el('div', { class: 'panel-tabs', role: 'tablist', 'aria-label': 'Properties' });
     tabs.forEach(([id, label], i) => {
@@ -60,11 +63,13 @@ export class RightPanel {
         new CameraPathPanel(editor, studio.takes).root,
       ),
       panel('takes', new TakesPanel(studio.takes, openRender).root),
+      panel('prompt', new PromptPanel(studio.prompts).root),
     );
 
     // Follow the selection: picking the camera opens Camera, picking an object opens Object.
     editor.subscribe((c) => {
-      if (c !== 'selection' || !editor.selectedId) return;
+      // Prompts select what they touched; stay on the Prompt tab so the next prompt can follow.
+      if (c !== 'selection' || !editor.selectedId || this.current === 'prompt') return;
       this.show(editor.selectedId === CAMERA_ID ? 'camera' : 'object');
     });
     studio.takes.onChange(() => {
@@ -74,6 +79,7 @@ export class RightPanel {
   }
 
   show(tab: TabId, focus = false): void {
+    this.current = tab;
     for (const [id, b] of this.tabButtons) {
       const on = id === tab;
       b.setAttribute('aria-selected', String(on));

@@ -4,6 +4,7 @@ import { VirtualCamera } from '../camera/VirtualCamera';
 import { CameraView } from '../desktop/CameraView';
 import { DesktopEditor } from '../desktop/DesktopEditor';
 import { Editor } from '../model/Editor';
+import { PromptRunner } from '../prompt/PromptRunner';
 import { SceneSync } from '../sync/SceneSync';
 import { PathHandles } from '../sync/PathHandles';
 import { sampleKeyframes } from '../model/take';
@@ -31,6 +32,8 @@ export class Studio {
   /** Editable Bézier points (anchors and handles) of the selected path. */
   readonly pathHandles: PathHandles;
   readonly takes: Takes;
+  /** Typed, spoken and chatbot prompts → scene edits. */
+  readonly prompts: PromptRunner;
   private rendererPromise: Promise<TakeRenderer> | null = null;
 
   constructor(readonly app: App) {
@@ -48,6 +51,8 @@ export class Studio {
     this.desktopEditor = new DesktopEditor(app, this.editor, this.sync, this.playback, this.keyPath, this.pathHandles);
     this.xrEditor = new XREditor(app, this.editor, this.sync, this.playback, this.camera, this.takes, this.keyPath, this.project, this.pathHandles);
     this.cameraView = new CameraView(app, this.editor, this.camera);
+    this.prompts = new PromptRunner(this.editor);
+    this.xrEditor.menu.prompts = this.prompts;
     this.desktopEditor.suspended = () => this.cameraView.throughCamera || this.takes.busy;
     this.desktopEditor.onSpace = () => (this.takes.busy ? this.takes.stop() : this.playback.toggle());
     this.cameraView.locked = () => this.takes.state === 'playing';
